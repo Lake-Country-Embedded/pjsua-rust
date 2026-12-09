@@ -16,7 +16,7 @@ pub mod video;
 
 pub use config::Config;
 pub use error::{check_status, PjError, Result};
-pub use event::SipEvent;
+pub use event::{DtmfPhase, SipEvent};
 pub use ffi_helpers::{pj_str_to_string, PjString};
 pub use media_port::{AudioFrame, CustomPort, MediaPort};
 pub use pjsua_app::{register_thread, PjsuaApp};

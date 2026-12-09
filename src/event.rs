@@ -12,8 +12,8 @@ use tracing::{error, trace};
 use crate::ffi;
 use crate::ffi_helpers::{pj_str_to_string, pj_strerror_to_string};
 use crate::types::{
-    AccountId, CallId, CallState, ConfPort, MediaStatus, SipMessageInfo, TraceDirection,
-    VideoDirection, VideoMediaState,
+    AccountId, CallId, CallState, ConfPort, DtmfMethod, MediaStatus, SipMessageInfo,
+    TraceDirection, VideoDirection, VideoMediaState,
 };
 
 // ---------------------------------------------------------------------------
@@ -82,8 +82,20 @@ pub enum SipEvent {
         account_id: AccountId,
         video: VideoMediaState,
     },
-    /// A DTMF digit was received on a call.
+    /// A DTMF digit was received on a call. Sent once per digit, when it
+    /// starts (RFC 2833) or when its single SIP INFO arrives.
     DtmfDigit { call_id: CallId, digit: char },
+    /// Start or end of a received DTMF digit, for consumers that follow how
+    /// long the key was held. A SIP INFO digit sends `Start` and `End`
+    /// back to back. The `End` of an RFC 2833 digit can be lost.
+    DtmfEvent {
+        call_id: CallId,
+        digit: char,
+        method: DtmfMethod,
+        phase: DtmfPhase,
+        /// Total duration on `End`; `None` when the sender did not say.
+        duration_ms: Option<u32>,
+    },
     /// Transfer (REFER) status update.
     TransferStatus {
         call_id: CallId,
@@ -406,22 +418,69 @@ fn video_media_state(
         })
 }
 
-/// `on_dtmf_digit2` callback — DTMF digit received.
-pub(crate) unsafe extern "C" fn on_dtmf_digit2(
+/// Phase of a received DTMF digit reported by [`SipEvent::DtmfEvent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtmfPhase {
+    Start,
+    End,
+}
+
+const DTMF_FLAG_IS_UPDATE: u32 = 1 << 0;
+const DTMF_FLAG_IS_END: u32 = 1 << 1;
+const DTMF_UNKNOWN_DURATION: u32 = u32::MAX;
+
+/// Map one `pjsua_dtmf_event` to the events it produces. RFC 2833 updates
+/// that neither start nor end a digit produce nothing. `Start` precedes
+/// `DtmfDigit` so a consumer sees the call's state from before the digit
+/// was acted on.
+fn dtmf_events(
+    call_id: CallId,
+    digit: char,
+    method: DtmfMethod,
+    duration: u32,
+    flags: u32,
+) -> Vec<SipEvent> {
+    let mut out = Vec::new();
+    if flags & DTMF_FLAG_IS_UPDATE == 0 {
+        out.push(SipEvent::DtmfEvent {
+            call_id,
+            digit,
+            method,
+            phase: DtmfPhase::Start,
+            duration_ms: None,
+        });
+        out.push(SipEvent::DtmfDigit { call_id, digit });
+    }
+    if flags & DTMF_FLAG_IS_END != 0 {
+        out.push(SipEvent::DtmfEvent {
+            call_id,
+            digit,
+            method,
+            phase: DtmfPhase::End,
+            duration_ms: (duration != DTMF_UNKNOWN_DURATION && duration != 0).then_some(duration),
+        });
+    }
+    out
+}
+
+/// `on_dtmf_event` callback: DTMF start/update/end, RFC 2833 or SIP INFO.
+pub(crate) unsafe extern "C" fn on_dtmf_event(
     call_id: ffi::pjsua_call_id,
-    info: *const ffi::pjsua_dtmf_info,
+    event: *const ffi::pjsua_dtmf_event,
 ) {
-    if info.is_null() {
+    if event.is_null() {
         return;
     }
-    let info = unsafe { &*info };
-    // digit is c_uint; cast to u8 then char
-    let digit = char::from(info.digit as u8);
-
-    send_event(SipEvent::DtmfDigit {
-        call_id: CallId(call_id),
-        digit,
-    });
+    let event = unsafe { &*event };
+    let method = if event.method == ffi::pjsua_dtmf_method_PJSUA_DTMF_METHOD_SIP_INFO {
+        DtmfMethod::SipInfo
+    } else {
+        DtmfMethod::Rfc2833
+    };
+    let digit = char::from(event.digit as u8);
+    for ev in dtmf_events(CallId(call_id), digit, method, event.duration, event.flags) {
+        send_event(ev);
+    }
 }
 
 /// `on_call_transfer_status` callback — call transfer (REFER) status.
@@ -649,6 +708,71 @@ mod tests {
         let debug = format!("{:?}", event);
         assert!(debug.contains("CallMediaState"));
         assert!(debug.contains("Active"));
+    }
+
+    #[test]
+    fn dtmf_rfc2833_start_update_end() {
+        let start = dtmf_events(CallId(1), '5', DtmfMethod::Rfc2833, 0, 0);
+        assert!(matches!(start[1], SipEvent::DtmfDigit { digit: '5', .. }));
+        assert!(matches!(
+            start[0],
+            SipEvent::DtmfEvent {
+                phase: DtmfPhase::Start,
+                ..
+            }
+        ));
+        assert_eq!(start.len(), 2);
+
+        let update = dtmf_events(CallId(1), '5', DtmfMethod::Rfc2833, 60, DTMF_FLAG_IS_UPDATE);
+        assert!(update.is_empty());
+
+        let end = dtmf_events(
+            CallId(1),
+            '5',
+            DtmfMethod::Rfc2833,
+            240,
+            DTMF_FLAG_IS_UPDATE | DTMF_FLAG_IS_END,
+        );
+        assert_eq!(end.len(), 1);
+        assert!(matches!(
+            end[0],
+            SipEvent::DtmfEvent {
+                phase: DtmfPhase::End,
+                duration_ms: Some(240),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn dtmf_sip_info_is_digit_start_and_end() {
+        let ev = dtmf_events(CallId(2), '#', DtmfMethod::SipInfo, 160, DTMF_FLAG_IS_END);
+        assert_eq!(ev.len(), 3);
+        assert!(matches!(ev[1], SipEvent::DtmfDigit { digit: '#', .. }));
+        assert!(matches!(
+            ev[2],
+            SipEvent::DtmfEvent {
+                method: DtmfMethod::SipInfo,
+                phase: DtmfPhase::End,
+                duration_ms: Some(160),
+                ..
+            }
+        ));
+
+        let unknown = dtmf_events(
+            CallId(2),
+            '1',
+            DtmfMethod::SipInfo,
+            DTMF_UNKNOWN_DURATION,
+            DTMF_FLAG_IS_END,
+        );
+        assert!(matches!(
+            unknown[2],
+            SipEvent::DtmfEvent {
+                duration_ms: None,
+                ..
+            }
+        ));
     }
 
     #[test]
