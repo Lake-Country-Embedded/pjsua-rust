@@ -185,7 +185,8 @@ impl PjsuaApp {
         ua_cfg.cb.on_incoming_call = Some(event::on_incoming_call);
         ua_cfg.cb.on_call_state = Some(event::on_call_state);
         ua_cfg.cb.on_call_media_state = Some(event::on_call_media_state);
-        ua_cfg.cb.on_dtmf_digit2 = Some(event::on_dtmf_digit2);
+        // on_dtmf_event replaces on_dtmf_digit2 for both RFC 2833 and SIP INFO.
+        ua_cfg.cb.on_dtmf_event = Some(event::on_dtmf_event);
         ua_cfg.cb.on_call_transfer_status = Some(event::on_call_transfer_status);
         // Fires when PJSIP answers an inbound INVITE itself (screening failure,
         // no free call slot, ...). Without it those rejections never surface —
