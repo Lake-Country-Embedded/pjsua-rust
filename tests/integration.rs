@@ -185,7 +185,7 @@ mod ringcentral_env {
     }
 
     pub fn load() -> Option<RingCentralEnv> {
-        let path = match std::env::var("VK_TESTING_ENV_JSON") {
+        let path = match std::env::var("PJSUA_TEST_ENV_JSON") {
             Ok(p) => PathBuf::from(p),
             Err(_) => find_default_env_json()?,
         };
@@ -302,15 +302,10 @@ mod ringcentral_env {
     }
 
     fn find_default_env_json() -> Option<PathBuf> {
-        // Try CARGO_MANIFEST_DIR first (works when pjsua-rust lives inside
-        // the monorepo workspace, e.g. devtool's
-        // `build/vkz-01/build/workspace/sources/pjsua-rust`). Then fall
-        // back to walking up from the current working directory — this
-        // covers the case where pjsua-rust is checked out as a sibling of
-        // the monorepo (e.g. `~/projects/pjsua-rust` next to
-        // `~/projects/z-series-monorepo`) and `cargo test` is run from
-        // the workspace mount with cwd inside the monorepo. If neither
-        // works, set VK_TESTING_ENV_JSON to point directly at the file.
+        // Walk up from CARGO_MANIFEST_DIR, then from the current directory,
+        // looking for `testing/config/environment.json`. That covers this
+        // crate vendored inside a larger project and run from its own
+        // directory. Otherwise set PJSUA_TEST_ENV_JSON to the file.
         let mut roots: Vec<PathBuf> = Vec::new();
         roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         if let Ok(cwd) = std::env::current_dir() {
@@ -332,7 +327,7 @@ mod ringcentral_env {
 
         eprintln!(
             "ringcentral: no testing/config/environment.json found by walking up from {} \
-             (set VK_TESTING_ENV_JSON to override)",
+             (set PJSUA_TEST_ENV_JSON to override)",
             roots
                 .iter()
                 .map(|p| p.display().to_string())
@@ -354,7 +349,7 @@ macro_rules! rc_env_or_skip {
                     "[skip] no RingCentral env config — \
                      set sip_accounts.ringcentral.enabled=true in \
                      <repo>/testing/config/environment.json (or point \
-                     VK_TESTING_ENV_JSON at the file) to enable these tests"
+                     PJSUA_TEST_ENV_JSON at the file) to enable these tests"
                 );
                 return;
             }
