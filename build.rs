@@ -119,6 +119,7 @@ fn main() {
         .allowlist_function("pjsua_acc_add")
         .allowlist_function("pjsua_acc_del")
         .allowlist_function("pjsua_acc_modify")
+        .allowlist_function("pjsua_acc_get_config")
         .allowlist_function("pjsua_acc_set_online_status")
         .allowlist_function("pjsua_acc_set_registration")
         .allowlist_function("pjsua_acc_get_info")
