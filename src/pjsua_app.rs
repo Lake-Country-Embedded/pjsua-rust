@@ -644,6 +644,45 @@ impl PjsuaApp {
         Ok(())
     }
 
+    /// Delete an account without unregistering it.
+    ///
+    /// For an address change: the old Contact is unreachable, and an
+    /// un-REGISTER sent from the new address can reach a registrar that
+    /// rewrites Contact from the source address after the account's new
+    /// REGISTER, deleting the new binding. The old binding is left to be
+    /// replaced or to expire, as pjsua's own IP-change handling does by
+    /// default (PJSUA_CONTACT_REWRITE_NO_UNREG).
+    pub fn remove_account_without_unregister(&self, id: AccountId) -> Result<()> {
+        if unsafe { ffi::pjsua_acc_is_valid(id.0) } == 0 {
+            return self.remove_account(id);
+        }
+        let pool = unsafe { ffi::pjsua_pool_create(c"acc-drop-reg".as_ptr(), 1024, 1024) };
+        let status = if pool.is_null() {
+            -1
+        } else {
+            let mut cfg: ffi::pjsua_acc_config = Default::default();
+            let mut status = unsafe { ffi::pjsua_acc_get_config(id.0, pool, &mut cfg) };
+            if status == 0 {
+                // A cleared reg_uri makes pjsua_acc_modify destroy the
+                // registration session; disable_reg_on_modify makes it skip
+                // the un-REGISTER it would send first.
+                cfg.reg_uri = Default::default();
+                cfg.disable_reg_on_modify = 1;
+                status = unsafe { ffi::pjsua_acc_modify(id.0, &cfg) };
+            }
+            unsafe { ffi::pj_pool_release(pool) };
+            status
+        };
+        if status != 0 {
+            warn!(
+                "account {}: could not drop its registration quietly ({status}); \
+                 removing it with an un-REGISTER",
+                id.0
+            );
+        }
+        self.remove_account(id)
+    }
+
     /// Retrieve information about an account.
     pub fn get_account_info(&self, id: AccountId) -> Result<AccountInfo> {
         let mut info: ffi::pjsua_acc_info = Default::default();
